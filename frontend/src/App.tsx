@@ -79,6 +79,21 @@ function toFixed1(value: number | null | undefined) {
   return value.toFixed(1);
 }
 
+function formatDistanceKm(meters: number | null) {
+  if (meters === null || !Number.isFinite(meters)) return "—";
+  if (meters < 1000) return `${Math.round(meters)} m`;
+  return `${(meters / 1000).toFixed(1)} km`;
+}
+
+function formatDuration(seconds: number | null) {
+  if (seconds === null || !Number.isFinite(seconds)) return "—";
+  const s = Math.max(0, Math.round(seconds));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  if (h <= 0) return `${m} min`;
+  return `${h} h ${m} min`;
+}
+
 function haversineMeters(a: LonLat, b: LonLat) {
   const R = 6371000;
   const dLat = ((b.lat - a.lat) * Math.PI) / 180;
@@ -122,6 +137,9 @@ export function App() {
   const popupRef = useRef<maplibregl.Popup | null>(null);
   const userPopupRef = useRef<maplibregl.Popup | null>(null);
   const userMarkerRef = useRef<maplibregl.Marker | null>(null);
+  const userHeadingRotateElRef = useRef<HTMLDivElement | null>(null);
+  const userHeadingArrowElRef = useRef<HTMLDivElement | null>(null);
+  const userHeadingVisualDegRef = useRef<number>(0);
   const destMarkerRef = useRef<maplibregl.Marker | null>(null);
   const geolocWatchIdRef = useRef<number | null>(null);
   const lastRouteStartRef = useRef<LonLat | null>(null);
@@ -135,6 +153,8 @@ export function App() {
   const [followUser, setFollowUser] = useState(true);
   const [userPos, setUserPos] = useState<LonLat | null>(null);
   const [userAccuracyM, setUserAccuracyM] = useState<number | null>(null);
+  const [userHeadingDeg, setUserHeadingDeg] = useState<number | null>(null);
+  const userHeadingDegRef = useRef<number | null>(null);
   const [geolocError, setGeolocError] = useState<string | null>(null);
   const [userAddress, setUserAddress] = useState<string | null>(null);
   const [userAddressLoading, setUserAddressLoading] = useState(false);
@@ -155,6 +175,9 @@ export function App() {
     3: true,
     4: true,
   });
+  const [showFree, setShowFree] = useState(true);
+  const [showPaid, setShowPaid] = useState(false);
+  const [topLimit, setTopLimit] = useState(5);
   const [selectedZone, setSelectedZone] = useState<ZoneProperties | null>(null);
   const [selectedZoneAddress, setSelectedZoneAddress] = useState<string | null>(null);
   const [selectedZoneAddressLoading, setSelectedZoneAddressLoading] = useState(false);
@@ -163,12 +186,110 @@ export function App() {
 
   const [routeGeoJson, setRouteGeoJson] = useState<any | null>(null);
   const [routeSteps, setRouteSteps] = useState<RouteStep[] | null>(null);
+  const [routeTotalM, setRouteTotalM] = useState<number | null>(null);
+  const [routeTotalS, setRouteTotalS] = useState<number | null>(null);
+  const [routeRemainingM, setRouteRemainingM] = useState<number | null>(null);
+  const [routeRemainingS, setRouteRemainingS] = useState<number | null>(null);
+  const [routeEtaMs, setRouteEtaMs] = useState<number | null>(null);
+  const routeCoordsRef = useRef<LonLat[] | null>(null);
+  const routeCumDistRef = useRef<number[] | null>(null);
   const [routeError, setRouteError] = useState<string | null>(null);
   const [mode3d, setMode3d] = useState(false);
+  const [panelOpen, setPanelOpen] = useState(() => {
+    if (typeof window === "undefined") return true;
+    return window.innerWidth >= 860;
+  });
+
+  function normalize360(deg: number) {
+    const v = deg % 360;
+    return v < 0 ? v + 360 : v;
+  }
+
+  function nextVisualAngle(fromDeg: number, toDeg: number) {
+    const from = normalize360(fromDeg);
+    const to = normalize360(toDeg);
+    const delta = ((to - from + 540) % 360) - 180;
+    return fromDeg + delta;
+  }
+
+  useEffect(() => {
+    if (!showFree && !showPaid) {
+      setShowFree(true);
+    }
+  }, [showFree, showPaid]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onResize = () => {
+      if (window.innerWidth >= 860) {
+        setPanelOpen(true);
+      }
+    };
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
 
   useEffect(() => {
     userPosRef.current = userPos;
   }, [userPos]);
+
+  useEffect(() => {
+    userHeadingDegRef.current = userHeadingDeg;
+  }, [userHeadingDeg]);
+
+  useEffect(() => {
+    if (!routeGeoJson || !userPos) {
+      setRouteRemainingM(null);
+      setRouteRemainingS(null);
+      setRouteEtaMs(null);
+      return;
+    }
+    const coords = routeCoordsRef.current;
+    const cum = routeCumDistRef.current;
+    if (!coords || !cum || coords.length < 2 || cum.length !== coords.length) return;
+    const totalM = routeTotalM ?? cum[cum.length - 1];
+    const totalS =
+      routeTotalS ??
+      (routeSteps?.reduce((acc, s) => (Number.isFinite(s.duration) ? acc + s.duration : acc), 0) ?? null);
+
+    const R = 6378137;
+    const lat0 = (userPos.lat * Math.PI) / 180;
+    const cosLat0 = Math.cos(lat0);
+    const lon0 = userPos.lon;
+    const lat0Deg = userPos.lat;
+
+    function xy(p: LonLat) {
+      const dLon = ((p.lon - lon0) * Math.PI) / 180;
+      const dLat = ((p.lat - lat0Deg) * Math.PI) / 180;
+      return { x: dLon * cosLat0 * R, y: dLat * R };
+    }
+
+    let bestAlong = 0;
+    let bestD2 = Number.POSITIVE_INFINITY;
+    for (let i = 0; i < coords.length - 1; i++) {
+      const a = xy(coords[i]);
+      const b = xy(coords[i + 1]);
+      const dx = b.x - a.x;
+      const dy = b.y - a.y;
+      const denom = dx * dx + dy * dy;
+      if (denom <= 1e-9) continue;
+      const t = Math.max(0, Math.min(1, (-a.x * dx - a.y * dy) / denom));
+      const px = a.x + t * dx;
+      const py = a.y + t * dy;
+      const d2 = px * px + py * py;
+      if (d2 < bestD2) {
+        bestD2 = d2;
+        const segLen = cum[i + 1] - cum[i];
+        bestAlong = cum[i] + Math.max(0, Math.min(1, t)) * segLen;
+      }
+    }
+
+    const remainingM = Math.max(0, Math.min(totalM, totalM - bestAlong));
+    const remainingS = totalM > 0 && totalS !== null ? Math.max(0, Math.round(totalS * (remainingM / totalM))) : null;
+    setRouteRemainingM(remainingM);
+    setRouteRemainingS(remainingS);
+    setRouteEtaMs(remainingS === null ? null : Date.now() + remainingS * 1000);
+  }, [routeGeoJson, routeTotalM, routeTotalS, routeSteps, userPos]);
 
   useEffect(() => {
     const map = new maplibregl.Map({
@@ -597,6 +718,14 @@ export function App() {
           setUserPos(next);
           setUserAccuracyM(Number.isFinite(pos.coords.accuracy) ? pos.coords.accuracy : null);
 
+          const gpsHeading = pos.coords.heading;
+          const speed = pos.coords.speed;
+          const gpsOk = Number.isFinite(gpsHeading) && (Number.isFinite(speed) ? Number(speed) : 0) > 0.5;
+          const headingNow = gpsOk ? normalize360(Number(gpsHeading)) : null;
+          if (headingNow !== null) {
+            setUserHeadingDeg(headingNow);
+          }
+
           const map = mapRef.current;
           if (map) {
             const src = map.getSource("user") as maplibregl.GeoJSONSource | undefined;
@@ -606,7 +735,13 @@ export function App() {
             });
 
             if (followUser) {
-              map.easeTo({ center: [next.lon, next.lat], zoom: Math.max(map.getZoom(), 14), duration: 400 });
+              const navActive = Boolean(routeGeoJson && routeSteps?.length);
+              const bearing = navActive ? (headingNow ?? userHeadingDegRef.current) : null;
+              if (bearing !== null && Number.isFinite(bearing)) {
+                map.easeTo({ center: [next.lon, next.lat], zoom: Math.max(map.getZoom(), 14), bearing, duration: 350 });
+              } else {
+                map.easeTo({ center: [next.lon, next.lat], zoom: Math.max(map.getZoom(), 14), duration: 400 });
+              }
             }
           }
 
@@ -630,6 +765,7 @@ export function App() {
           setGeolocError(msg);
           setUserPos(null);
           setUserAccuracyM(null);
+          setUserHeadingDeg(null);
           if (geolocWatchIdRef.current !== null) {
             try {
               geo?.clearWatch(geolocWatchIdRef.current);
@@ -661,11 +797,45 @@ export function App() {
   }, [followUser, geolocEnabled, routeGeoJson, routeSteps, selectedZone]);
 
   useEffect(() => {
+    if (!geolocEnabled) return;
+    let active = true;
+
+    function setFromDeviceHeading(deg: number) {
+      if (!active) return;
+      if (!Number.isFinite(deg)) return;
+      setUserHeadingDeg(normalize360(deg));
+    }
+
+    const handler = (ev: DeviceOrientationEvent) => {
+      const anyEv = ev as any;
+      const iosHeading = typeof anyEv.webkitCompassHeading === "number" ? Number(anyEv.webkitCompassHeading) : null;
+      if (iosHeading !== null && Number.isFinite(iosHeading)) {
+        setFromDeviceHeading(iosHeading);
+        return;
+      }
+      if (typeof ev.alpha === "number" && Number.isFinite(ev.alpha)) {
+        setFromDeviceHeading(360 - Number(ev.alpha));
+      }
+    };
+
+    window.addEventListener("deviceorientationabsolute", handler as any, true);
+    window.addEventListener("deviceorientation", handler as any, true);
+
+    return () => {
+      active = false;
+      window.removeEventListener("deviceorientationabsolute", handler as any, true);
+      window.removeEventListener("deviceorientation", handler as any, true);
+    };
+  }, [geolocEnabled]);
+
+  useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
     if (!userPos) {
       userMarkerRef.current?.remove();
       userMarkerRef.current = null;
+      userHeadingRotateElRef.current = null;
+      userHeadingArrowElRef.current = null;
       return;
     }
     const src = map.getSource("user") as maplibregl.GeoJSONSource | undefined;
@@ -677,13 +847,51 @@ export function App() {
 
     if (!userMarkerRef.current) {
       const el = document.createElement("div");
-      el.style.width = "14px";
-      el.style.height = "14px";
-      el.style.borderRadius = "50%";
-      el.style.background = "#d32f2f";
-      el.style.border = "2px solid #ffffff";
-      el.style.boxShadow = "0 0 0 2px rgba(211,47,47,0.35)";
+      el.style.width = "28px";
+      el.style.height = "28px";
+      el.style.position = "relative";
       el.style.cursor = "pointer";
+
+      const rot = document.createElement("div");
+      rot.style.width = "28px";
+      rot.style.height = "28px";
+      rot.style.position = "absolute";
+      rot.style.left = "0";
+      rot.style.top = "0";
+      rot.style.transformOrigin = "50% 50%";
+      rot.style.transition = "transform 120ms linear";
+
+      const dot = document.createElement("div");
+      dot.style.width = "14px";
+      dot.style.height = "14px";
+      dot.style.borderRadius = "50%";
+      dot.style.background = "#d32f2f";
+      dot.style.border = "2px solid #ffffff";
+      dot.style.boxShadow = "0 0 0 2px rgba(211,47,47,0.35)";
+      dot.style.position = "absolute";
+      dot.style.left = "50%";
+      dot.style.top = "50%";
+      dot.style.transform = "translate(-50%, -50%)";
+
+      const arrow = document.createElement("div");
+      arrow.style.position = "absolute";
+      arrow.style.left = "50%";
+      arrow.style.top = "2px";
+      arrow.style.transform = "translateX(-50%)";
+      arrow.style.width = "0";
+      arrow.style.height = "0";
+      arrow.style.borderLeft = "6px solid transparent";
+      arrow.style.borderRight = "6px solid transparent";
+      arrow.style.borderBottom = "12px solid rgba(13,71,161,0.95)";
+      arrow.style.filter = "drop-shadow(0 1px 1px rgba(0,0,0,0.25))";
+      arrow.style.opacity = "0";
+
+      rot.appendChild(arrow);
+      rot.appendChild(dot);
+      el.appendChild(rot);
+
+      userHeadingRotateElRef.current = rot;
+      userHeadingArrowElRef.current = arrow;
       userMarkerRef.current = new maplibregl.Marker({ element: el, anchor: "center" })
         .setLngLat([userPos.lon, userPos.lat])
         .addTo(map);
@@ -716,6 +924,30 @@ export function App() {
       userMarkerRef.current.addTo(map);
     }
   }, [userPos, styleEpoch]);
+
+  useEffect(() => {
+    const rot = userHeadingRotateElRef.current;
+    const arrow = userHeadingArrowElRef.current;
+    if (!rot || !arrow) return;
+    if (userHeadingDeg === null || !Number.isFinite(userHeadingDeg)) {
+      arrow.style.opacity = "0";
+      return;
+    }
+    arrow.style.opacity = "1";
+    const next = nextVisualAngle(userHeadingVisualDegRef.current, userHeadingDeg);
+    userHeadingVisualDegRef.current = next;
+    rot.style.transform = `rotate(${next}deg)`;
+  }, [userHeadingDeg, styleEpoch]);
+
+  useEffect(() => {
+    if (!followUser) return;
+    if (!routeGeoJson || !routeSteps?.length) return;
+    if (!userPos) return;
+    if (userHeadingDeg === null || !Number.isFinite(userHeadingDeg)) return;
+    const map = mapRef.current;
+    if (!map) return;
+    map.easeTo({ center: [userPos.lon, userPos.lat], bearing: userHeadingDeg, duration: 250 });
+  }, [followUser, routeGeoJson, routeSteps, userPos, userHeadingDeg]);
 
   useEffect(() => {
     const map = mapRef.current;
@@ -812,13 +1044,23 @@ export function App() {
     );
   }, [userPos, dest, styleEpoch]);
 
+  const filteredZones = useMemo(() => {
+    if (!zones) return null;
+    if (showFree && showPaid) return zones;
+    const features = (zones.features ?? []).filter((f) => {
+      const fee = Boolean((f as any)?.properties?.fee);
+      return (fee && showPaid) || (!fee && showFree);
+    });
+    return { ...zones, features };
+  }, [zones, showFree, showPaid]);
+
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
     const src = map.getSource("parking-zones") as maplibregl.GeoJSONSource | undefined;
     if (!src) return;
-    src.setData(zones ?? { type: "FeatureCollection", features: [] });
-  }, [zones, styleEpoch]);
+    src.setData(filteredZones ?? { type: "FeatureCollection", features: [] });
+  }, [filteredZones, styleEpoch]);
 
   useEffect(() => {
     const q = query.trim();
@@ -862,6 +1104,25 @@ export function App() {
     };
   }, [dest, layersEnabled, minConfidence, radiusM]);
 
+  useEffect(() => {
+    setTopLimit(5);
+  }, [dest]);
+
+  useEffect(() => {
+    if (!selectedZone || !filteredZones) return;
+    const stillVisible = (filteredZones.features ?? []).some((f) => f.properties?.id === (selectedZone as any).id);
+    if (stillVisible) return;
+    setSelectedZone(null);
+    setRouteGeoJson(null);
+    setRouteSteps(null);
+    setRouteError(null);
+  }, [filteredZones, selectedZone]);
+
+  useEffect(() => {
+    setCheckResult(null);
+    setCheckError(null);
+  }, [userPos]);
+
   async function loadZones(center: LonLat) {
     const enabledLayers = Object.entries(layersEnabled)
       .filter(([, enabled]) => enabled)
@@ -897,6 +1158,13 @@ export function App() {
     if (!r.ok) {
       setRouteGeoJson(null);
       setRouteSteps(null);
+      setRouteTotalM(null);
+      setRouteTotalS(null);
+      setRouteRemainingM(null);
+      setRouteRemainingS(null);
+      setRouteEtaMs(null);
+      routeCoordsRef.current = null;
+      routeCumDistRef.current = null;
       setRouteError(`Route: HTTP ${r.status}`);
       return;
     }
@@ -907,12 +1175,60 @@ export function App() {
     if (!geom) {
       setRouteGeoJson(null);
       setRouteSteps(null);
+      setRouteTotalM(null);
+      setRouteTotalS(null);
+      setRouteRemainingM(null);
+      setRouteRemainingS(null);
+      setRouteEtaMs(null);
+      routeCoordsRef.current = null;
+      routeCumDistRef.current = null;
       setRouteError("Route: réponse invalide");
       return;
     }
     lastRouteStartRef.current = start;
     setRouteGeoJson({ type: "FeatureCollection", features: [{ type: "Feature", geometry: geom, properties: {} }] });
     setRouteSteps(steps);
+
+    const stepsDist = steps.reduce((acc, s) => (Number.isFinite(s.distance) ? acc + s.distance : acc), 0);
+    const stepsDur = steps.reduce((acc, s) => (Number.isFinite(s.duration) ? acc + s.duration : acc), 0);
+    const baseTotalM =
+      typeof route?.distance === "number" && Number.isFinite(route.distance) ? Number(route.distance) : stepsDist > 0 ? stepsDist : null;
+    const baseTotalS =
+      typeof route?.duration === "number" && Number.isFinite(route.duration) ? Number(route.duration) : stepsDur > 0 ? stepsDur : null;
+    setRouteTotalM(baseTotalM);
+    setRouteTotalS(baseTotalS);
+    setRouteRemainingM(baseTotalM);
+    setRouteRemainingS(baseTotalS);
+    setRouteEtaMs(baseTotalS === null ? null : Date.now() + baseTotalS * 1000);
+    routeCoordsRef.current = null;
+    routeCumDistRef.current = null;
+
+    const coordsRaw = Array.isArray(geom?.coordinates) ? geom.coordinates : null;
+    if (coordsRaw && coordsRaw.length >= 2) {
+      const coords = coordsRaw
+        .map((c: any) => (Array.isArray(c) && c.length >= 2 ? ({ lon: Number(c[0]), lat: Number(c[1]) } as LonLat) : null))
+        .filter((p: LonLat | null): p is LonLat => Boolean(p && Number.isFinite(p.lat) && Number.isFinite(p.lon)));
+      if (coords.length >= 2) {
+        const cum: number[] = new Array(coords.length);
+        cum[0] = 0;
+        for (let i = 1; i < coords.length; i++) {
+          cum[i] = cum[i - 1] + haversineMeters(coords[i - 1], coords[i]);
+        }
+        routeCoordsRef.current = coords;
+        routeCumDistRef.current = cum;
+        const totalM =
+          baseTotalM !== null ? baseTotalM : cum[cum.length - 1];
+        const totalS =
+          baseTotalS !== null ? baseTotalS : null;
+        setRouteTotalM(totalM);
+        setRouteTotalS(totalS);
+        const remainingM = totalM;
+        const remainingS = totalS;
+        setRouteRemainingM(remainingM);
+        setRouteRemainingS(remainingS);
+        setRouteEtaMs(remainingS === null ? null : Date.now() + remainingS * 1000);
+      }
+    }
   }
 
   async function checkParkingNow(pos: LonLat) {
@@ -921,6 +1237,7 @@ export function App() {
     params.set("lat", String(pos.lat));
     params.set("lon", String(pos.lon));
     params.set("datetime", "now");
+    params.set("radius_m", "250");
     const r = await fetch(`${API_BASE_URL}/api/v1/parking/check?${params.toString()}`);
     if (!r.ok) {
       setCheckResult(null);
@@ -934,7 +1251,20 @@ export function App() {
     <div className="layout">
       <header className="header">
         <div className="headerRow">
-          <div className="title">FreePark Navigator</div>
+          <div className="titleLeft">
+            <button
+              className="hamburgerBtn"
+              onClick={() => setPanelOpen((v) => !v)}
+              aria-label={panelOpen ? "Fermer le menu" : "Ouvrir le menu"}
+              aria-expanded={panelOpen}
+              type="button"
+            >
+              <span className="hamburgerBar" />
+              <span className="hamburgerBar" />
+              <span className="hamburgerBar" />
+            </button>
+            <div className="title">FreePark Navigator</div>
+          </div>
           <div className="meta">
             <span>API: {API_BASE_URL}</span>
             <span className="dot">•</span>
@@ -1004,6 +1334,13 @@ export function App() {
                   setGeolocError("Géolocalisation indisponible dans cet environnement.");
                   return;
                 }
+                try {
+                  const D = (window as any).DeviceOrientationEvent;
+                  const needsPermission = typeof D?.requestPermission === "function";
+                  if (needsPermission) {
+                    void D.requestPermission().catch(() => {});
+                  }
+                } catch {}
                 setGeolocEnabled(true);
                 setFollowUser(true);
               }}
@@ -1063,7 +1400,40 @@ export function App() {
         <div className="mapWrap">
           <div id={mapContainerId} className="map" />
 
-          <aside className="sidePanel">
+          {routeGeoJson ? (
+            <div className="navHud" role="status" aria-live="polite">
+              <div className="navHudRow">
+                <div className="navHudItem">
+                  <div className="navHudK">Restant</div>
+                  <div className="navHudV">{formatDistanceKm(routeRemainingM ?? routeTotalM)}</div>
+                </div>
+                <div className="navHudItem">
+                  <div className="navHudK">Durée</div>
+                  <div className="navHudV">{formatDuration(routeRemainingS ?? routeTotalS)}</div>
+                </div>
+                <div className="navHudItem">
+                  <div className="navHudK">Arrivée</div>
+                  <div className="navHudV">
+                    {routeEtaMs
+                      ? new Date(routeEtaMs).toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" })
+                      : "—"}
+                  </div>
+                </div>
+              </div>
+            </div>
+          ) : null}
+
+          {panelOpen ? (
+            <button className="sidePanelBackdrop" onClick={() => setPanelOpen(false)} aria-label="Fermer le panneau" type="button" />
+          ) : null}
+
+          <aside className={`sidePanel ${panelOpen ? "sidePanelOpen" : ""}`}>
+            <div className="sidePanelHeader">
+              <div className="sidePanelHeaderTitle">Menu</div>
+              <button className="btn" style={{ padding: "6px 8px", fontSize: 12 }} onClick={() => setPanelOpen(false)} type="button">
+                Fermer
+              </button>
+            </div>
             <div className="panelSection">
               <div className="panelTitle">Carte</div>
               {mapErrors.length ? (
@@ -1161,10 +1531,65 @@ export function App() {
             </div>
 
             <div className="panelSection">
-              <div className="panelTitle">Top 5 (plus proches)</div>
-              {dest ? <div className="smallMuted">Autour de: {dest.label}</div> : <div className="smallMuted">Sélectionne une destination.</div>}
+              <div className="panelTitle">Parkings (plus proches)</div>
+              {dest ? (
+                <div className="smallMuted">Autour de: {dest.label}</div>
+              ) : (
+                <div className="smallMuted">Sélectionne une destination (ou utilise “Vérifier maintenant” pour charger autour de toi).</div>
+              )}
+              {dest ? (
+                <div className="layerGrid" style={{ marginTop: 8, marginBottom: 8 }}>
+                  <label className="layerToggle">
+                    <input
+                      type="checkbox"
+                      checked={showFree}
+                      onChange={(e) => {
+                        setShowFree(e.target.checked);
+                      }}
+                    />
+                    <span>Gratuit</span>
+                  </label>
+                  <label className="layerToggle">
+                    <input
+                      type="checkbox"
+                      checked={showPaid}
+                      onChange={(e) => {
+                        setShowPaid(e.target.checked);
+                      }}
+                    />
+                    <span>Payant</span>
+                  </label>
+                </div>
+              ) : null}
+              {dest ? (
+                <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center", marginBottom: 8 }}>
+                  <div className="smallMuted" style={{ marginBottom: 0 }}>
+                    Affichés: {Math.min(topLimit, filteredZones?.features?.length ?? 0)} / {filteredZones?.features?.length ?? 0}
+                  </div>
+                  {filteredZones?.features?.length && filteredZones.features.length > 5 ? (
+                    <>
+                      <button
+                        className="btn"
+                        style={{ padding: "4px 8px", fontSize: 12 }}
+                        onClick={() => setTopLimit((v) => Math.min(v + 5, filteredZones.features.length))}
+                        disabled={topLimit >= filteredZones.features.length}
+                      >
+                        Voir plus
+                      </button>
+                      <button
+                        className="btn"
+                        style={{ padding: "4px 8px", fontSize: 12 }}
+                        onClick={() => setTopLimit(5)}
+                        disabled={topLimit <= 5}
+                      >
+                        Réduire
+                      </button>
+                    </>
+                  ) : null}
+                </div>
+              ) : null}
               <div className="list">
-                {(zones?.features ?? []).slice(0, 5).map((f) => (
+                {(filteredZones?.features ?? []).slice(0, topLimit).map((f) => (
                   <button
                     key={f.properties.id}
                     className="listItem"
@@ -1249,6 +1674,11 @@ export function App() {
                 className="btn"
                 onClick={() => {
                   if (!userPos) return;
+                  if (!dest) {
+                    setDest({ label: "Ma position actuelle", pos: userPos });
+                    setFollowUser(true);
+                    void loadZones(userPos);
+                  }
                   void checkParkingNow(userPos);
                 }}
                 disabled={!userPos}
@@ -1265,6 +1695,11 @@ export function App() {
                     <span className="k">Autorisé</span>{" "}
                     <span className="v">{checkResult.allowed === null ? "inconnu" : checkResult.allowed ? "oui" : "non"}</span>
                   </div>
+                  {checkResult.reason ? (
+                    <div>
+                      <span className="k">Raison</span> <span className="v">{String(checkResult.reason)}</span>
+                    </div>
+                  ) : null}
                   {checkResult.zone ? (
                     <div>
                       <span className="k">Zone</span>{" "}
@@ -1280,6 +1715,28 @@ export function App() {
             <div className="panelSection">
               <div className="panelTitle">Navigation</div>
               {routeError ? <div className="errorSmall">{routeError}</div> : null}
+              {routeGeoJson ? (
+                <div className="navSummary">
+                  <div className="navSummaryRow">
+                    <div className="navSummaryItem">
+                      <div className="navSummaryK">Restant</div>
+                      <div className="navSummaryV">{formatDistanceKm(routeRemainingM ?? routeTotalM)}</div>
+                    </div>
+                    <div className="navSummaryItem">
+                      <div className="navSummaryK">Durée</div>
+                      <div className="navSummaryV">{formatDuration(routeRemainingS ?? routeTotalS)}</div>
+                    </div>
+                    <div className="navSummaryItem">
+                      <div className="navSummaryK">Arrivée</div>
+                      <div className="navSummaryV">
+                        {routeEtaMs
+                          ? new Date(routeEtaMs).toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" })
+                          : "—"}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              ) : null}
               {routeSteps?.length ? (
                 <div className="steps">
                   {routeSteps.slice(0, 25).map((s, idx) => (
@@ -1288,13 +1745,123 @@ export function App() {
                         {s.maneuver.type}
                         {s.maneuver.modifier ? ` (${s.maneuver.modifier})` : ""} · {Math.round(s.distance)} m
                       </div>
-                      <div className="stepSub">{s.name || "—"}</div>
+                      <div className="stepSub">
+                        {s.name || "—"} · {formatDuration(s.duration)}
+                      </div>
                     </div>
                   ))}
                 </div>
               ) : (
-                <div className="smallMuted">Sélectionne un parking dans “Top 5” pour afficher un trajet.</div>
+                <div className="smallMuted">Sélectionne un parking dans “Parkings (plus proches)” pour afficher un trajet.</div>
               )}
+            </div>
+
+            <div className="panelSection">
+              <div className="panelTitle">FAQ / Aide</div>
+              <div className="smallMuted">Tout ce qu’il faut pour utiliser FreePark Navigator sans blocage.</div>
+
+              <details className="faqItem">
+                <summary>Comment démarrer rapidement ?</summary>
+                <div className="faqBody">
+                  <div>1) Clique “Activer la géolocalisation”.</div>
+                  <div>2) Clique “Vérifier maintenant” pour charger des parkings autour de toi.</div>
+                  <div>3) Choisis un parking dans “Parkings (plus proches)” pour voir ses détails et lancer la navigation.</div>
+                </div>
+              </details>
+
+              <details className="faqItem">
+                <summary>Comment rechercher une destination ?</summary>
+                <div className="faqBody">
+                  <div>Utilise le champ “Rechercher une destination (Allemagne)…”.</div>
+                  <div>Choisis une suggestion : la carte se centre et charge les parkings autour de la destination.</div>
+                </div>
+              </details>
+
+              <details className="faqItem">
+                <summary>Comment filtrer Gratuit / Payant ?</summary>
+                <div className="faqBody">
+                  <div>Dans “Parkings (plus proches)”, utilise les options “Gratuit” et “Payant”.</div>
+                  <div>Par défaut, seul “Gratuit” est activé (objectif FreePark Navigator).</div>
+                </div>
+              </details>
+
+              <details className="faqItem">
+                <summary>À quoi servent “Confiance” et “Rayon” ?</summary>
+                <div className="faqBody">
+                  <div>Confiance : filtre la qualité estimée des données (plus haut = plus strict).</div>
+                  <div>Rayon : distance autour de la destination (ou de ta position si tu utilises “Vérifier maintenant”).</div>
+                </div>
+              </details>
+
+              <details className="faqItem">
+                <summary>Que signifient L1, L2, L3, L4 (les couches) ?</summary>
+                <div className="faqBody">
+                  <div>Les couches sont des “familles” de données affichées sur la carte. Tu peux les activer/désactiver dans “Couches”.</div>
+                  <div>L1 · Parkings officiels : parkings identifiés (ex: parkings publics/privés ouverts, parkings dédiés).</div>
+                  <div>L2 · Voirie : possibilités de stationnement le long des rues (stationnement sur chaussée / bordure), selon les infos disponibles.</div>
+                  <div>L3 · Zones résidentielles/30 : zones de circulation apaisée (résidentiel, 30 km/h) où les règles peuvent être différentes selon la commune.</div>
+                  <div>L4 · Règles municipales : règles plus “locales” (données municipales / réglementations) quand elles sont disponibles.</div>
+                  <div>Une zone peut apparaître dans plusieurs couches ou se superposer à une autre : utilise “Détails” (Layer, Source, Ville, Confiance, Payant) pour comprendre l’origine.</div>
+                  <div>Conseil : si tu veux maximiser les chances de trouver une place, active plusieurs couches et baisse un peu “Confiance”.</div>
+                </div>
+              </details>
+
+              <details className="faqItem">
+                <summary>Pourquoi je ne vois aucun parking ?</summary>
+                <div className="faqBody">
+                  <div>Vérifie d’abord :</div>
+                  <div>- tu as sélectionné une destination, ou tu as cliqué “Vérifier maintenant”</div>
+                  <div>- le Rayon n’est pas trop faible</div>
+                  <div>- la Confiance n’est pas trop élevée</div>
+                  <div>- au moins une couche (Layer 1–4) est activée</div>
+                  <div>Si la base locale ne contient rien, l’app peut utiliser un fallback OpenStreetMap (Overpass) selon la zone.</div>
+                </div>
+              </details>
+
+              <details className="faqItem">
+                <summary>Que signifie “Puis-je me garer ici ?” ?</summary>
+                <div className="faqBody">
+                  <div>Ce bouton évalue ta position actuelle et retourne un statut :</div>
+                  <div>- free : autorisé</div>
+                  <div>- paid_now : payant maintenant</div>
+                  <div>- forbidden : interdit</div>
+                  <div>- unknown : info insuffisante</div>
+                  <div>Quand c’est “unknown”, la raison est affichée pour comprendre le blocage.</div>
+                </div>
+              </details>
+
+              <details className="faqItem">
+                <summary>Comment lancer la navigation ?</summary>
+                <div className="faqBody">
+                  <div>1) Active la géolocalisation.</div>
+                  <div>2) Clique un parking dans la liste.</div>
+                  <div>3) Le trajet et les étapes apparaissent dans “Navigation”.</div>
+                </div>
+              </details>
+
+              <details className="faqItem">
+                <summary>Pourquoi la direction (flèche) ne tourne pas ?</summary>
+                <div className="faqBody">
+                  <div>La direction peut venir du GPS (en mouvement) et/ou du compas.</div>
+                  <div>Sur iPhone, le compas peut demander une permission : réessaie “Activer la géolocalisation”.</div>
+                  <div>Si tu es immobile, le GPS peut ne pas fournir de direction : oriente le téléphone ou commence à bouger.</div>
+                </div>
+              </details>
+
+              <details className="faqItem">
+                <summary>Comment copier une adresse ?</summary>
+                <div className="faqBody">
+                  <div>Dans “Détails”, l’adresse est affichée et le bouton “Copier” la met dans le presse‑papiers.</div>
+                </div>
+              </details>
+
+              <details className="faqItem">
+                <summary>2D / 3D : comment ça marche ?</summary>
+                <div className="faqBody">
+                  <div>Le bouton 2D/3D fonctionne uniquement avec le fond Vector.</div>
+                  <div>Le fond Raster est utile si le vector pose problème sur certains appareils.</div>
+                </div>
+              </details>
             </div>
           </aside>
         </div>

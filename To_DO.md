@@ -15,7 +15,7 @@ Ce document compare l’état actuel du dépôt avec le cahier des charges [Spez
 - Reverse geocoding (adresse à partir de coordonnées) : `GET /api/v1/reverse?lat&lon` (Nominatim, cache)
 - Routing : `GET /api/v1/route?...` (OSRM public par défaut)
 - Zones parking : `GET /api/v1/parking/zones?lat&lon&radius_m&min_confidence&layers[]&limit` (PostGIS + fallback Overpass OSM pour L1 si DB vide)
-- Vérification “Puis-je me garer ici ?” : `GET /api/v1/parking/check?lat&lon&datetime=now|ISO`
+- Vérification “Puis-je me garer ici ?” : `GET /api/v1/parking/check?lat&lon&datetime=now|ISO&radius_m=...` (fallback Overpass si DB vide dans le rayon)
 - Tuiles vectorielles : `GET /api/v1/parking/tiles/{z}/{x}/{y}.mvt` (MVT, PostGIS)
 
 ### Frontend (React + MapLibre)
@@ -24,6 +24,7 @@ Ce document compare l’état actuel du dépôt avec le cahier des charges [Spez
   - carte centrée sur l’Allemagne au chargement (fit bounds)
 - Géolocalisation temps réel :
   - marqueur position utilisateur visible (rouge) + cercle de précision (accuracy)
+  - indicateur de direction (flèche) basé sur GPS (heading) et/ou compas (DeviceOrientation), rotation fluide
   - bouton “Recentrer”
   - affichage de l’adresse au clic/tap sur le marqueur (texte copiable)
 - Recherche destination :
@@ -34,11 +35,14 @@ Ce document compare l’état actuel du dépôt avec le cahier des charges [Spez
   - toggles par layer
   - slider score de confiance
   - légende + popups détaillés + panneau “Détails”
-- Liste “Top 5” (tri distance à pied) + interaction carte (sélection)
+- Liste “Parkings (plus proches)” (tri distance à pied) + interaction carte (sélection) + bouton “Voir plus” pour afficher davantage de résultats
+- Filtre Gratuit / Payant (par défaut Gratuit)
+- “Vérifier maintenant” (Parking check) : si aucune destination n’est sélectionnée, charge automatiquement les parkings autour de la position actuelle
 - Navigation :
   - tracé du trajet + étapes turn-by-turn
   - recalcul simple si déviation détectée (seuil distance)
   - calcul d’itinéraire au clic sur un parking sur la carte (si géolocalisation activée)
+  - en navigation + mode suivi, orientation automatique de la carte dans la direction de déplacement (bearing)
 - Adresse parking :
   - reverse geocoding sur la zone sélectionnée + bouton “Copier” dans le panneau “Détails”
 - Mode 2D/3D :
@@ -71,6 +75,11 @@ Ce document compare l’état actuel du dépôt avec le cahier des charges [Spez
 ### Navigation — priorité moyenne
 - Recalcul plus intelligent (détection de trajet, snap-to-road, hysteresis)
 - Choix du mode (driving/walking) selon le cas d’usage
+- Stabiliser la direction sur mobile : gestion permissions iOS (compas), filtrage du bruit du compas, fallback cohérent quand heading indisponible
+
+### “Puis-je me garer ici ?” — priorité moyenne
+- Améliorer l’évaluation “gratuit vs payant” (au-delà de `fee`) : parsing de `parking_rules` (paid/free/horaires) + meilleure explicabilité UI
+- Réduire les `unknown` (si aucune donnée locale) : fallback Overpass déjà en place, à durcir (timeouts/rate-limit/retry)
 
 ## 3) Priorités recommandées (ordre)
 

@@ -34,6 +34,7 @@ Services Docker :
   - Vector (OpenFreeMap) / Raster (OpenStreetMap)
 - Géolocalisation temps réel :
   - marqueur utilisateur (rouge) + cercle de précision
+  - indicateur de direction (flèche) basé sur GPS (heading) et/ou compas (DeviceOrientation)
   - bouton “Recentrer”
   - clic/tap sur le marqueur → affiche l’adresse (sélectionnable et copiable)
 - Recherche destination (Nominatim filtré Allemagne) :
@@ -42,15 +43,22 @@ Services Docker :
 - Couches stationnement L1–L4 :
   - toggles, slider score de confiance, légende
   - popups et panneau détails
-  - liste “Top 5” triée par distance à pied
+  - liste “Parkings (plus proches)” triée par distance à pied + bouton “Voir plus” pour afficher davantage de résultats
 - Parkings (couverture Allemagne) :
   - récupération des parkings depuis la base PostGIS si disponible
   - fallback automatique via Overpass (OpenStreetMap) pour assurer des résultats dans toutes les villes d’Allemagne, y compris petites et moyennes villes (ex: Bremen)
   - marqueurs positionnés précisément (géométrie point) + affichage d’une adresse (reverse geocoding) copiable dans le panneau “Détails”
+- Filtre Gratuit / Payant :
+  - par défaut : Gratuit uniquement (FreePark Navigator)
+  - option Payant activable pour afficher aussi les parkings payants (selon `fee`)
 - Navigation :
   - tracé + instructions turn-by-turn
   - recalcul simple si déviation
   - calcul d’itinéraire au clic sur un parking sur la carte (si géolocalisation activée)
+  - en navigation, orientation automatique de la carte selon la direction de déplacement (si disponible)
+ - “Puis-je me garer ici ?” :
+  - vérifie la zone sélectionnée (si une zone est sélectionnée), sinon la position utilisateur
+  - renvoie une raison lisible quand le statut est inconnu (ex: règles manquantes)
 - Mode 2D/3D :
   - extrusion de bâtiments (vector uniquement) selon l’exemple officiel MapLibre
   - worker MapLibre configuré explicitement (bundle “CSP worker”) pour éviter des erreurs runtime minifiées selon environnements/navigateurs

@@ -530,13 +530,18 @@ def parking_check(
     lat: float,
     lon: float,
     datetime_: str = Query(default="now", alias="datetime"),
+    radius_m: int = Query(default=60, ge=5, le=500),
+    zone_id: int | None = Query(default=None),
 ) -> dict[str, Any]:
     dt = _parse_datetime(datetime_)
     time_of_day = dt.time()
 
     sql = """
       WITH params AS (
-        SELECT ST_SetSRID(ST_MakePoint(%(lon)s, %(lat)s), 4326) AS p
+        SELECT
+          ST_SetSRID(ST_MakePoint(%(lon)s, %(lat)s), 4326) AS p,
+          %(zone_id)s::bigint AS target_id,
+          %(radius_m)s::int AS radius_m
       ),
       candidates AS (
         SELECT
@@ -544,11 +549,16 @@ def parking_check(
           z.layer,
           z.source,
           z.confidence,
+          z.fee,
           ST_DistanceSphere(ST_Centroid(z.geom), (SELECT p FROM params)) AS distance_m
         FROM parking_zones z
         WHERE
           z.country = 'DE'
-          AND ST_DWithin(z.geom::geography, (SELECT p FROM params)::geography, 30)
+          AND (
+            ((SELECT target_id FROM params) IS NOT NULL AND z.id = (SELECT target_id FROM params))
+            OR
+            ((SELECT target_id FROM params) IS NULL AND ST_DWithin(z.geom::geography, (SELECT p FROM params)::geography, (SELECT radius_m FROM params)))
+          )
         ORDER BY z.layer DESC, z.confidence DESC, distance_m ASC
         LIMIT 1
       )
@@ -557,6 +567,7 @@ def parking_check(
         c.layer,
         c.source,
         c.confidence,
+        c.fee,
         c.distance_m,
         r.day_of_week,
         r.time_from,
@@ -571,20 +582,46 @@ def parking_check(
 
     with _get_db() as conn:
         with conn.cursor() as cur:
-            cur.execute(sql, {"lat": lat, "lon": lon})
+            cur.execute(sql, {"lat": lat, "lon": lon, "radius_m": radius_m, "zone_id": zone_id})
             rows = cur.fetchall()
 
     if not rows:
+        if zone_id is None:
+            try:
+                features = _overpass_parkings(lat=lat, lon=lon, radius_m=min(400, int(radius_m) * 2), limit=10)
+            except Exception:
+                features = []
+            if features:
+                p = features[0].get("properties") or {}
+                fee = bool(p.get("fee"))
+                status = "paid_now" if fee else "free"
+                allowed = False if fee else True
+                return {
+                    "status": status,
+                    "allowed": allowed,
+                    "reason": "Basé sur OpenStreetMap (Overpass) : amenity=parking",
+                    "checked_at": dt.isoformat(),
+                    "zone": {
+                        "id": p.get("id"),
+                        "layer": p.get("layer"),
+                        "source": p.get("source"),
+                        "confidence": p.get("confidence"),
+                        "distance_m": p.get("distance_m"),
+                    },
+                    "active_rules": [],
+                }
+
         return {
             "status": "unknown",
             "allowed": None,
-            "reason": "Aucune zone connue à proximité immédiate",
+            "reason": "Zone inconnue (ou aucune zone dans le rayon)",
             "checked_at": dt.isoformat(),
         }
 
-    zone_id, layer, source, confidence, distance_m, *_ = rows[0]
+    zone_id, layer, source, confidence, fee, distance_m, *_ = rows[0]
 
     active_rules = []
+    has_any_rule = False
     for (
         _zone_id,
         _layer,
@@ -601,6 +638,7 @@ def parking_check(
     ) in rows:
         if rule_type is None:
             continue
+        has_any_rule = True
         if not _day_matches(day_of_week, dt):
             continue
         if time_from and time_to:
@@ -617,6 +655,23 @@ def parking_check(
                 "notes": notes,
             }
         )
+
+    if not has_any_rule:
+        fee_bool = bool(fee)
+        return {
+            "status": "paid_now" if fee_bool else "free",
+            "allowed": False if fee_bool else True,
+            "reason": "Aucune règle disponible pour cette zone (fallback sur l'attribut fee)",
+            "checked_at": dt.isoformat(),
+            "zone": {
+                "id": zone_id,
+                "layer": layer,
+                "source": source,
+                "confidence": int(confidence) if confidence is not None else None,
+                "distance_m": float(distance_m) if distance_m is not None else None,
+            },
+            "active_rules": [],
+        }
 
     for rule in active_rules:
         if rule["rule_type"] in {"no_parking", "residents_only"}:

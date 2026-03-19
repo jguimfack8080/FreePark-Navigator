@@ -34,6 +34,34 @@ body {
   gap: 10px;
 }
 
+.titleLeft {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.hamburgerBtn {
+  display: none;
+  width: 38px;
+  height: 38px;
+  border: 1px solid #d0d0d0;
+  background: #ffffff;
+  border-radius: 10px;
+  padding: 8px;
+  cursor: pointer;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+}
+
+.hamburgerBar {
+  width: 16px;
+  height: 2px;
+  background: #333;
+  border-radius: 2px;
+  display: block;
+}
+
 .title {
   font-weight: 700;
 }
@@ -139,11 +167,85 @@ body {
   display: flex;
   height: 100%;
   width: 100%;
+  position: relative;
 }
 
 .map {
   height: 100%;
   width: 100%;
+}
+
+.navHud {
+  position: absolute;
+  top: 12px;
+  left: 12px;
+  right: 12px;
+  z-index: 20;
+  pointer-events: none;
+}
+
+.navHudRow {
+  display: flex;
+  gap: 10px;
+  justify-content: space-between;
+  background: rgba(255, 255, 255, 0.92);
+  border: 1px solid #e8e8e8;
+  border-radius: 14px;
+  padding: 10px 12px;
+  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.14);
+  backdrop-filter: blur(6px);
+}
+
+.navHudItem {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.navHudK {
+  font-size: 11px;
+  color: #666;
+}
+
+.navHudV {
+  font-size: 14px;
+  font-weight: 700;
+  color: #111;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.navSummary {
+  border: 1px solid #ededed;
+  border-radius: 14px;
+  background: #ffffff;
+  padding: 10px 10px;
+  margin-bottom: 10px;
+}
+
+.navSummaryRow {
+  display: flex;
+  gap: 10px;
+  justify-content: space-between;
+}
+
+.navSummaryItem {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.navSummaryK {
+  font-size: 11px;
+  color: #666;
+}
+
+.navSummaryV {
+  font-size: 14px;
+  font-weight: 700;
+  color: #111;
 }
 
 .sidePanel {
@@ -153,6 +255,22 @@ body {
   display: flex;
   flex-direction: column;
   overflow: auto;
+}
+
+.sidePanelHeader {
+  display: none;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 12px;
+  border-bottom: 1px solid #f0f0f0;
+}
+
+.sidePanelHeaderTitle {
+  font-weight: 700;
+}
+
+.sidePanelBackdrop {
+  display: none;
 }
 
 .panelSection {
@@ -276,4 +394,73 @@ body {
   font-size: 12px;
   color: #666;
   margin-top: 2px;
+}
+
+.faqItem {
+  border: 1px solid #eaeaea;
+  border-radius: 12px;
+  background: #ffffff;
+  padding: 8px 10px;
+  margin-top: 8px;
+}
+
+.faqItem > summary {
+  cursor: pointer;
+  font-weight: 700;
+  font-size: 13px;
+  list-style: none;
+}
+
+.faqItem > summary::-webkit-details-marker {
+  display: none;
+}
+
+.faqBody {
+  margin-top: 8px;
+  font-size: 12px;
+  color: #333;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+@media (max-width: 860px) {
+  .hamburgerBtn {
+    display: inline-flex;
+  }
+
+  .sidePanelBackdrop {
+    display: block;
+    position: fixed;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.28);
+    border: 0;
+    padding: 0;
+    margin: 0;
+    z-index: 40;
+  }
+
+  .sidePanel {
+    position: fixed;
+    top: 0;
+    right: 0;
+    height: 100%;
+    width: min(340px, 88vw);
+    z-index: 50;
+    transform: translateX(105%);
+    transition: transform 160ms ease;
+    box-shadow: -18px 0 40px rgba(0, 0, 0, 0.18);
+  }
+
+  .sidePanelOpen {
+    transform: translateX(0);
+  }
+
+  .sidePanelHeader {
+    display: flex;
+    background: #ffffff;
+    position: sticky;
+    top: 0;
+    z-index: 1;
+  }
 }
